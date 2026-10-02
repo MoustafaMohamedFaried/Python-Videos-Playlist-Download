@@ -29,7 +29,7 @@ from app.service import (
     plan,
 )
 from app.sites import validate_media_url
-from app.subtitles import SubtitleOption
+from app.subtitles import SubtitleOption, parse_subtitle_langs
 from app.utils import (
     ffmpeg_available,
     format_bytes,
@@ -98,9 +98,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--subtitles",
         help=(
-            "Comma-separated subtitle language codes to download (e.g. 'en,es'). "
+            "Subtitle languages to download: 'en' (English), 'ar' (Arabic), or 'en,ar'. "
             "Saved as sidecar .srt files alongside the video/audio, "
-            "unless --subtitles-only is also given."
+            "unless --subtitles-only is also given. A video with no track "
+            "in a language gets its subtitles machine-translated into it."
         ),
     )
     parser.add_argument(
@@ -161,18 +162,10 @@ def prompt_download_mode() -> str:
 def prompt_subtitle_languages(menu: List[SubtitleOption]) -> List[str]:
     """Prompt for one or more subtitle languages.
 
-    ``menu`` comes from :func:`app.subtitles.available_subtitle_options`
-    for a single video. It's empty for a playlist (per-item subtitle
-    tracks aren't known from flat extraction) -- in that case, fall
-    back to letting the user type language codes directly.
+    ``menu`` is :attr:`app.service.AnalyzeResult.subtitle_menu`: the
+    supported languages a single video actually has, or every supported
+    one for a playlist.
     """
-    if not menu:
-        raw = input(
-            "\nEnter subtitle language code(s), comma-separated (e.g. en,es), "
-            "or leave blank for none: "
-        ).strip()
-        return [code.strip() for code in raw.split(",") if code.strip()]
-
     print("\nAvailable subtitle languages:")
     print("0. None")
     for i, option in enumerate(menu, start=1):
@@ -299,6 +292,10 @@ def make_progress_printer():
             sys.stdout.write(line)
             sys.stdout.flush()
         elif event.status == "finished":
+            # A skipped item reports "finished" without any progress
+            # line before it -- there's no line to end then.
+            if last_pct_printed["value"] == -1:
+                return
             last_pct_printed["value"] = -1
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -421,6 +418,9 @@ def run_download_workflow(
         for option in exc.menu:
             print(f"  {option.label}")
         return 1
+    except ValidationError as exc:
+        print(f"\nERROR:\n{exc}")
+        return 1
 
     if not run_plan.subtitles_only and not run_plan.quality.is_audio_only and not ffmpeg_available():
         print(
@@ -483,10 +483,19 @@ def run_interactive(config: AppConfig, config_manager: ConfigManager) -> int:
         logger.error("Analysis failed for %s: %s", url, exc)
         return 1
 
-    mode = prompt_download_mode()
+    if analysis.subtitle_menu:
+        mode = prompt_download_mode()
+    else:
+        print("\nThis video has no subtitles.")
+        mode = "media"
     subtitles_only = mode == "subtitles_only"
     subtitle_langs: List[str] = []
     if mode in ("media_with_subs", "subtitles_only"):
+        if analysis.is_playlist:
+            print(
+                "\nEach language you choose is downloaded for every video with subtitles "
+                "-- machine-translated when a video has none in that language."
+            )
         subtitle_langs = prompt_subtitle_languages(analysis.subtitle_menu)
         if subtitles_only and not subtitle_langs:
             print("\nNo subtitle language selected -- nothing to download.")
@@ -576,7 +585,11 @@ def run_from_args(args: argparse.Namespace, config: AppConfig) -> int:
     existing_behavior = args.overwrite or config.existing_file_behavior
     concurrency = args.concurrency if args.concurrency is not None else config.concurrency
 
-    subtitle_langs = [c.strip() for c in (args.subtitles or "").split(",") if c.strip()]
+    try:
+        subtitle_langs = parse_subtitle_langs((args.subtitles or "").split(","))
+    except ValidationError as exc:
+        print(f"ERROR: {exc}")
+        return 1
     subtitles_only = args.subtitles_only
     if subtitles_only and not subtitle_langs:
         print("ERROR: --subtitles-only requires --subtitles to specify at least one language.")

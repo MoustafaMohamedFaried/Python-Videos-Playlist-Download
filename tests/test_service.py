@@ -118,14 +118,24 @@ class TestAnalyze(unittest.TestCase):
         self.assertIsNone(result.thumbnail)
 
     def test_single_video_builds_subtitle_menu_from_raw_info(self):
+        # Arabic is offered too, translated from the English track --
+        # the same choice a playlist offers.
         target = _single_video_target(raw_extra={"subtitles": {"en": [{"name": "English"}]}})
         result = analyze(YOUTUBE_URL, extractor=FakeExtractor(target))
-        self.assertEqual([o.lang for o in result.subtitle_menu], ["en"])
+        self.assertEqual(
+            [o.label for o in result.subtitle_menu], ["English", "Arabic (auto-translated)"]
+        )
 
-    def test_playlist_has_no_subtitle_menu(self):
+    def test_single_video_without_subtitles_has_no_menu(self):
+        result = analyze(YOUTUBE_URL, extractor=FakeExtractor(_single_video_target()))
+        self.assertEqual(result.subtitle_menu, [])
+
+    def test_playlist_offers_english_and_arabic(self):
+        # Per-item tracks aren't known from flat extraction, so every
+        # supported language is offered.
         target = _playlist_target([{"webpage_url": "https://example.com/1"}])
         result = analyze(PLAYLIST_URL, extractor=FakeExtractor(target))
-        self.assertEqual(result.subtitle_menu, [])
+        self.assertEqual([o.lang for o in result.subtitle_menu], ["en", "ar"])
 
 
 class TestPlan(unittest.TestCase):
@@ -202,11 +212,34 @@ class TestPlan(unittest.TestCase):
             destination=Path("/tmp/whatever"),
             filename_mode="original",
             filename_pattern=None,
-            subtitle_langs=["en", "es"],
+            subtitle_langs=["en", "ar"],
         )
         run_plan = plan(request, analysis)
         self.assertFalse(run_plan.subtitles_only)
-        self.assertEqual(run_plan.subtitle_langs, ["en", "es"])
+        self.assertEqual(run_plan.subtitle_langs, ["en", "ar"])
+
+    def test_subtitle_langs_are_normalized(self):
+        analysis = analyze(YOUTUBE_URL, extractor=FakeExtractor(_single_video_target()))
+        request = DownloadRequest(
+            quality_label="1080p",
+            destination=Path("/tmp/whatever"),
+            filename_mode="original",
+            filename_pattern=None,
+            subtitle_langs=[" AR ", "en", "ar"],
+        )
+        self.assertEqual(plan(request, analysis).subtitle_langs, ["ar", "en"])
+
+    def test_unsupported_subtitle_language_is_rejected(self):
+        analysis = analyze(YOUTUBE_URL, extractor=FakeExtractor(_single_video_target()))
+        request = DownloadRequest(
+            quality_label="1080p",
+            destination=Path("/tmp/whatever"),
+            filename_mode="original",
+            filename_pattern=None,
+            subtitle_langs=["en", "es"],
+        )
+        with self.assertRaises(ValidationError):
+            plan(request, analysis)
 
     def test_entries_sharing_the_playlist_url_are_downloaded_by_position(self):
         # An Instagram-carousel-shaped playlist: distinct videos, but

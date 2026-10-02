@@ -41,9 +41,9 @@ browser UI — both share the exact same download engine.
 - Lets you choose the destination folder (creating it if needed).
 - Downloads playlist items in parallel (configurable) for faster runs,
   with live per-item and overall progress.
-- Downloads subtitles alongside the video/audio (pick from the
-  languages the site actually reports, manual or auto-generated), or
-  subtitles only, with no video/audio at all.
+- Downloads English and Arabic subtitles alongside the video/audio, or
+  subtitles only, with no video/audio at all — machine-translating the
+  video's subtitles when it has none in a language.
 - Resumes interrupted downloads automatically (via yt-dlp).
 - Remembers your preferences in `config.json` for next time.
 - Skips, overwrites, or asks about files that already exist.
@@ -925,7 +925,7 @@ python main.py --url "https://soundcloud.com/artist/track" --quality audio --out
 | `--overwrite`   | `skip`, `overwrite`, or `ask` — behavior for existing files.           |
 | `--playlist`    | Force playlist handling (type is normally auto-detected anyway).      |
 | `--concurrency` | Playlist items to download in parallel, 1-8 (default: from config, normally 3). |
-| `--subtitles`   | Comma-separated subtitle language codes to download, e.g. `en,es`.    |
+| `--subtitles`   | Subtitle languages to download: `en`, `ar`, or `en,ar`.               |
 | `--subtitles-only` | Skip video/audio entirely and download only the `--subtitles` languages. |
 | `--config`      | Path to an alternate config JSON file.                                |
 
@@ -962,26 +962,57 @@ source format.
 
 ## Subtitles
 
-For a single video, the app reports the subtitle languages the site
-actually has (manual, human-authored captions, and auto-generated
-ones — a language only available as an auto-generated caption is
-labeled accordingly, since the accuracy differs). For a playlist,
-per-item subtitle tracks aren't known upfront, so you type language
-codes directly (e.g. `en`, `es`) instead of picking from a list.
+Subtitles can be downloaded in **English (`en`)** and **Arabic
+(`ar`)** — both are offered for any video that has subtitles at all,
+single video or playlist:
+
+- If the video has a track in the language (manual, human-authored
+  captions, or auto-generated ones — labeled accordingly, since the
+  accuracy differs), that track is downloaded.
+- If it doesn't, the app machine-translates the video's best track
+  (human-authored over auto-generated, English preferred) into that
+  language with Google Translate, keeping every timestamp. The menu
+  labels it "(auto-translated)", and the result carries the note "The
+  Arabic subtitles are machine-translated."
+
+YouTube's own translations can't be used for this: YouTube lists almost
+every captioned video in ~150 languages, but refuses nearly every
+request for one of those translations (HTTP 429). Tracks labeled with a
+regional or three-letter code (`en-US`, `ara`) count as the language,
+and are saved under the plain code (`Title.en.srt`).
+
+Translation needs an internet connection to Google, which allows only
+so many requests in a short time: requests are spaced out (one at a
+time, across all playlist items being downloaded at once), and if
+Google starts refusing them, translating pauses for a while and then
+resumes. If Google keeps refusing, the affected videos are downloaded
+without the translated language and noted "Translating the Arabic
+subtitles failed; try again later." Running the same download again
+later with **Skip existing files** translates just those.
+
+A video with no subtitles at all is never an error either: it's
+downloaded without them, with the note "No Arabic subtitles for this
+video." (in subtitles-only mode it's counted as skipped).
+
+With **Skip existing files**, existing files are skipped one by one:
+asking for subtitles for videos you already downloaded fetches just
+the missing subtitle files, without downloading the videos again.
 
 Choose one of three modes, in the interactive CLI or the web UI:
 
 - **Video/audio** — no subtitles (the default).
 - **Video/audio + subtitles** — the selected languages are saved as
-  `.srt` sidecar files next to the video (e.g. `Title.en.srt`),
-  converted from the site's native format (usually `.vtt`) when
-  FFmpeg is available, left in that native format otherwise.
+  `.srt` sidecar files next to the video (e.g. `Title.en.srt`,
+  `Title.ar.srt`), converted from the site's native format (usually
+  `.vtt`) when FFmpeg is available, left in that native format
+  otherwise.
 - **Subtitles only** — downloads just the subtitle files for the
-  selected languages, skipping video/audio entirely.
+  selected languages (converted the same way), skipping video/audio
+  entirely.
 
-In non-interactive mode, use `--subtitles en,es` (alongside a normal
-video/audio download) or `--subtitles en,es --subtitles-only` (nothing
-but the subtitles).
+In non-interactive mode, use `--subtitles en,ar` (alongside a normal
+video/audio download) or `--subtitles en,ar --subtitles-only` (nothing
+but the subtitles). Any other language code is rejected with an error.
 
 ## Filename patterns
 
@@ -1051,9 +1082,9 @@ quality options, and pick where it goes: type a path directly, or
 click **Browse…** to navigate the machine's folders (with a "new
 folder" option) from a picker — the destination field starts pre-filled
 with the configured download root but isn't limited to it. Check off
-subtitle languages from the list (or type codes directly for a
-playlist) and, optionally, "Subtitles only" to skip video/audio
-entirely — see [Subtitles](#subtitles). Progress streams live (overall
+English and/or Arabic subtitles ("auto-translated" when the video has
+none in that language) and, optionally, "Subtitles only" to skip
+video/audio entirely — see [Subtitles](#subtitles). Progress streams live (overall
 and, for a playlist, each item), and finished files are downloaded
 straight from the page. Reloading the page picks up any job still
 running or already finished.

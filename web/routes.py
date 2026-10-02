@@ -49,6 +49,7 @@ from app.jobs import JobManager
 from app.paths import resolve_within
 from app.service import DownloadRequest, QualityUnavailableError, analyze, plan
 from app.sites import match_extractor
+from app.subtitles import parse_subtitle_langs
 from app.validators import ValidationError, validate_destination_path
 
 bp = Blueprint("api", __name__)
@@ -135,7 +136,12 @@ def api_create_job():
     subtitle_langs_raw = data.get("subtitle_langs") or []
     if not isinstance(subtitle_langs_raw, list):
         return jsonify(error="subtitle_langs must be a list of language codes."), 400
-    subtitle_langs = [str(lang).strip() for lang in subtitle_langs_raw if str(lang).strip()]
+    try:
+        # Checked before anything else happens (analysis, creating the
+        # destination folder); plan() checks again for other callers.
+        subtitle_langs = parse_subtitle_langs(subtitle_langs_raw)
+    except ValidationError as exc:
+        return jsonify(error=str(exc)), 400
     subtitles_only = bool(data.get("subtitles_only"))
     if subtitles_only and not subtitle_langs:
         return jsonify(error="subtitles_only requires at least one subtitle language."), 400
@@ -191,7 +197,7 @@ def api_create_job():
             ),
             400,
         )
-    except ValueError as exc:
+    except (ValidationError, ValueError) as exc:
         return jsonify(error=str(exc)), 400
 
     job_id = manager.submit(run_plan)

@@ -23,17 +23,25 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import yt_dlp
+from yt_dlp.postprocessor import PostProcessor
 
 from app.filename import (
     build_filename,
     dedupe_path,
     existing_outputs,
-    existing_subtitle_outputs,
+    existing_subtitle_file,
 )
 from app.formats import QualityChoice, build_format_selector
+from app.subtitles import (
+    TRANSLATION_SOURCE_SUFFIX,
+    language_names,
+    pick_subtitle_tracks,
+    subtitle_langs_pattern,
+)
+from app.translate import TranslationError, translate_subtitle_file
 from app.utils import ffmpeg_available
 
 logger = logging.getLogger("youtube_downloader")
@@ -143,6 +151,13 @@ def classify_ytdlp_error(exc: Exception) -> DownloadAppError:
             "video and audio streams. Please install FFmpeg and make sure "
             "it is available in PATH."
         )
+    if "impersonat" in message:
+        return NetworkError(
+            "This download needs the app to imitate a web browser, which isn't "
+            "working on this computer. Check that curl_cffi is installed "
+            "(pip install -r requirements.txt) and that no system proxy "
+            "setting is interfering, then try again."
+        )
     if "certificate" in message or "ssl" in message:
         return NetworkError(
             "A secure connection to the site could not be established "
@@ -202,10 +217,10 @@ class VideoResult:
     skipped: bool = False
     error: Optional[str] = None
     output_path: Optional[Path] = None
-    # Set when the item otherwise succeeded but one or more requested
-    # subtitle languages had to be dropped after repeated failures
-    # (e.g. the site rate-limiting a second/third language request) --
-    # see download_one's subtitle retry loop.
+    # Set when a requested subtitle language is missing from an item
+    # that otherwise succeeded -- the video has no track in it, or its
+    # fetch failed (see download_one's subtitle retry loop) -- and, on a
+    # skipped subtitles-only item, to say why nothing was downloaded.
     warning: Optional[str] = None
 
 
@@ -230,6 +245,11 @@ ProgressCallback = Callable[[ProgressEvent], None]
 # later (roughly half of requests in testing) -- so a 403 from the
 # TikTok extractor is retried a few times before being reported.
 _TIKTOK_RETRY_DELAYS = (1.0, 2.0, 3.0)
+
+
+def _is_impersonation_error(exc: Exception) -> bool:
+    """yt-dlp couldn't impersonate a browser for a request that asked for it."""
+    return "impersonat" in str(exc).lower()
 
 
 def _is_transient_tiktok_block(exc: Exception) -> bool:
@@ -366,6 +386,37 @@ def fetch_formats_for_video(url: str) -> List[Dict[str, Any]]:
 _SUBTITLE_FETCH_ERROR_RE = re.compile(r"Unable to download video subtitles for '([^']+)':")
 
 
+class _SubtitleTrackFilter(PostProcessor):
+    """Keeps one track per requested language, before any is fetched.
+
+    Added by download_one as a "pre_process" postprocessor, which yt-dlp
+    runs after choosing the tracks that match ``subtitleslangs`` (see
+    Downloader._build_ydl_opts) but before writing any of them. See
+    :func:`app.subtitles.pick_subtitle_tracks` -- this is what stops a
+    video with no real Arabic track from failing on YouTube's machine
+    translation of its English one, and fetches the English track to
+    translate ourselves instead (see Downloader._translate_missing).
+    """
+
+    def __init__(self, langs: List[str], impersonate: bool = True):
+        super().__init__()
+        self._langs = list(langs)
+        # False drops YouTube's "impersonate a browser" flag from the
+        # picked tracks -- see download_one, which retries that way
+        # when impersonation fails.
+        self._impersonate = impersonate
+
+    def run(self, info: Dict[str, Any]):
+        picked = pick_subtitle_tracks(info, self._langs)
+        if not self._impersonate:
+            picked = {
+                lang: {key: value for key, value in track.items() if key != "impersonate"}
+                for lang, track in picked.items()
+            }
+        info["requested_subtitles"] = picked
+        return [], info
+
+
 class Downloader:
     """Configures and runs yt-dlp downloads for a video or playlist."""
 
@@ -473,6 +524,29 @@ class Downloader:
 
         return hook
 
+    def _report_finished(self, video_index: int, video_total: int, title: str) -> None:
+        """Count an item that ended without downloading anything as done.
+
+        yt-dlp's progress hook only fires for files it actually
+        downloads, so without this a skipped item would leave a
+        playlist's progress stuck short of "N/N done".
+        """
+        if not self.progress_callback:
+            return
+        self.progress_callback(
+            ProgressEvent(
+                status="finished",
+                video_index=video_index,
+                video_total=video_total,
+                title=title,
+                downloaded_bytes=None,
+                total_bytes=None,
+                speed=None,
+                eta=0,
+                quality_label=self.quality.label,
+            )
+        )
+
     def _build_ydl_opts(
         self,
         stem_path: Path,
@@ -481,6 +555,7 @@ class Downloader:
         title: str,
         subtitle_langs: Optional[List[str]] = None,
         playlist_position: Optional[int] = None,
+        skip_media: Optional[bool] = None,
     ) -> Dict[str, Any]:
         # Accepts an explicit override (rather than always reading
         # self.subtitle_langs) so download_one's per-item retry loop can
@@ -488,6 +563,9 @@ class Downloader:
         # shared state -- this Downloader instance is reused across
         # concurrently-running items in download_many's thread pool.
         subtitle_langs = self.subtitle_langs if subtitle_langs is None else subtitle_langs
+        # Likewise per item: download_one fetches only the missing
+        # subtitles of a video that's already on disk.
+        skip_media = self.subtitles_only if skip_media is None else skip_media
         outtmpl = f"{stem_path}.%(ext)s"
 
         opts: Dict[str, Any] = {
@@ -516,7 +594,7 @@ class Downloader:
 
         postprocessors: List[Dict[str, Any]] = []
 
-        if self.subtitles_only:
+        if skip_media:
             opts["skip_download"] = True
         else:
             opts["format"] = build_format_selector(self.quality)
@@ -543,16 +621,18 @@ class Downloader:
                 postprocessors.append({"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"})
 
         if subtitle_langs:
-            # Both flags enabled with the same language list: yt-dlp
-            # fetches a manual (human-authored) track when one exists
-            # for a requested language, falling back to the
-            # auto-generated caption otherwise -- exactly "subtitles
-            # for these languages, whichever source has them" rather
-            # than requiring the caller to know in advance which
-            # source each language comes from.
+            # Both flags enabled, and a pattern per language matching
+            # every track in it ("en", "en-US", "en-orig", ...): yt-dlp
+            # picks from manual (human-authored) tracks and
+            # auto-generated captions alike, then _SubtitleTrackFilter
+            # (added in download_one) keeps one real track per language
+            # -- manual first, never a machine translation -- before
+            # anything is fetched. So the caller doesn't need to know
+            # in advance which source each language comes from, or
+            # whether the video has it at all.
             opts["writesubtitles"] = True
             opts["writeautomaticsub"] = True
-            opts["subtitleslangs"] = subtitle_langs
+            opts["subtitleslangs"] = [subtitle_langs_pattern(lang) for lang in subtitle_langs]
             opts["subtitlesformat"] = "srt/best"
             if len(subtitle_langs) > 1:
                 # A brief pause between each language's subtitle fetch
@@ -567,8 +647,13 @@ class Downloader:
                 # subtitle format (commonly .vtt) for maximum player
                 # compatibility. Skipped without ffmpeg rather than
                 # failing the whole download -- the subtitle is still
-                # saved, just in its original format.
-                postprocessors.append({"key": "FFmpegSubtitlesConvertor", "format": "srt"})
+                # saved, just in its original format. Runs before the
+                # media download, as yt-dlp's own --convert-subs does:
+                # the default after-download stage never runs when only
+                # subtitles are downloaded.
+                postprocessors.append(
+                    {"key": "FFmpegSubtitlesConvertor", "format": "srt", "when": "before_dl"}
+                )
 
         if postprocessors:
             opts["postprocessors"] = postprocessors
@@ -588,6 +673,9 @@ class Downloader:
         ``playlist_position`` selects the Nth video of ``url`` instead of
         whatever the page leads with -- for sites that put several
         videos behind one URL (see :func:`app.service.playlist_positions`).
+
+        A requested subtitle language the video has no track in is
+        noted in the result's ``warning`` rather than failing the item.
         """
         title = metadata.get("title") or "Untitled"
 
@@ -603,30 +691,45 @@ class Downloader:
         stem = self._video_index_to_stem(index, metadata)
         stem_path = self.destination / stem
 
-        existing = (
-            existing_subtitle_outputs(self.destination, stem)
-            if self.subtitles_only
-            else existing_outputs(self.destination, stem)
-        )
+        # What this item is made of: its media file (unless subtitles
+        # only) and one subtitle file per requested language.
+        need_media = not self.subtitles_only
+        need_langs = list(self.subtitle_langs)
+        media_files = existing_outputs(self.destination, stem) if need_media else []
+        subtitle_files = self._existing_subtitle_files(stem)
+
+        existing = media_files + list(subtitle_files.values())
         if existing:
             behavior = self.existing_file_behavior
             if behavior == "ask" and self.ask_overwrite_callback:
                 behavior = self.ask_overwrite_callback(str(existing[0]))
             if behavior == "skip":
-                logger.info("Skipping existing file: %s", existing[0])
-                return VideoResult(index=index, title=title, success=True, skipped=True, output_path=existing[0])
-            if behavior == "overwrite":
+                # Skip only the files that are there: asking for
+                # subtitles for videos downloaded earlier still fetches
+                # the subtitles, on their own.
+                need_media = need_media and not media_files
+                need_langs = [lang for lang in need_langs if lang not in subtitle_files]
+                if not need_media and not need_langs:
+                    logger.info("Skipping existing file: %s", existing[0])
+                    self._report_finished(index, video_total, title)
+                    return VideoResult(index=index, title=title, success=True, skipped=True, output_path=existing[0])
+            elif behavior == "overwrite":
                 for path in existing:
                     try:
                         path.unlink()
                     except OSError:
                         pass
-            # "overwrite" falls through to a normal download below.
-            # Any other behavior value also falls through defensively.
+            # "overwrite" (and a "skip" with files still missing) falls
+            # through to a download below. Any other behavior value
+            # also falls through defensively.
 
         logger.info(
-            "Starting download | url=%s | quality=%s | destination=%s | filename=%s",
-            url, self.quality.label, self.destination, stem,
+            "Starting download | url=%s | quality=%s | destination=%s | filename=%s | subtitles=%s",
+            url,
+            self.quality.label if need_media else "(subtitles only)",
+            self.destination,
+            stem,
+            ",".join(need_langs) or "none",
         )
 
         # The real output extension depends on the site's actual codecs
@@ -643,12 +746,20 @@ class Downloader:
         # retry with the failing language dropped -- capped at one
         # retry per requested language so a genuinely broken language
         # can't loop forever.
-        remaining_subtitle_langs = list(self.subtitle_langs)
-        skipped_subtitle_langs: List[str] = []
+        remaining_subtitle_langs = list(need_langs)
+        failed_subtitle_langs: List[str] = []
         attempts_left = len(remaining_subtitle_langs) + 1
         tiktok_retry_delays = list(_TIKTOK_RETRY_DELAYS)
+        # YouTube marks its subtitle tracks "impersonate a browser",
+        # which fails outright -- with yt-dlp's raw RequestError, not a
+        # DownloadError -- wherever curl_cffi can't do it (a broken or
+        # unsupported install, a proxy it can't use). The tracks
+        # download fine without it, so that's retried once.
+        subtitle_impersonation = True
 
-        while True:
+        # Ends early, with nothing left to fetch, once a subtitles-only
+        # run has dropped every language.
+        while need_media or remaining_subtitle_langs:
             ydl_opts = self._build_ydl_opts(
                 stem_path,
                 index,
@@ -656,10 +767,16 @@ class Downloader:
                 title,
                 subtitle_langs=remaining_subtitle_langs,
                 playlist_position=playlist_position,
+                skip_media=not need_media,
             )
             ydl_opts["post_hooks"] = [lambda path: captured_paths.append(Path(path))]
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    if remaining_subtitle_langs:
+                        ydl.add_post_processor(
+                            _SubtitleTrackFilter(remaining_subtitle_langs, impersonate=subtitle_impersonation),
+                            when="pre_process",
+                        )
                     ydl.download([url])
                 break
             except yt_dlp.utils.DownloadCancelled:
@@ -679,13 +796,28 @@ class Downloader:
                     continue
                 attempts_left -= 1
                 match = _SUBTITLE_FETCH_ERROR_RE.search(str(exc))
-                failed_lang = match.group(1) if match else None
+                # A failed "ar-source" is the track Arabic was to be
+                # translated from -- dropping "ar" covers it too.
+                failed_lang = match.group(1).removesuffix(TRANSLATION_SOURCE_SUFFIX) if match else None
                 if failed_lang and failed_lang in remaining_subtitle_langs and attempts_left > 0:
                     remaining_subtitle_langs.remove(failed_lang)
-                    skipped_subtitle_langs.append(failed_lang)
+                    failed_subtitle_langs.append(failed_lang)
                     logger.warning(
                         "Dropping subtitle language %r after fetch failure (%s) | url=%s",
                         failed_lang, exc, url,
+                    )
+                    continue
+                friendly = classify_ytdlp_error(exc)
+                logger.error("Download failed | url=%s | reason=%s", url, friendly)
+                return VideoResult(index=index, title=title, success=False, error=str(friendly))
+            except yt_dlp.utils.YoutubeDLError as exc:
+                # Anything else yt-dlp raises unwrapped (a RequestError,
+                # most likely) fails just this item -- uncaught, it
+                # would end the whole playlist.
+                if subtitle_impersonation and remaining_subtitle_langs and _is_impersonation_error(exc):
+                    subtitle_impersonation = False
+                    logger.warning(
+                        "Browser impersonation failed (%s); retrying subtitles without it | url=%s", exc, url
                     )
                     continue
                 friendly = classify_ytdlp_error(exc)
@@ -696,32 +828,103 @@ class Downloader:
                 logger.error("Download failed (OS error) | url=%s | reason=%s", url, friendly)
                 return VideoResult(index=index, title=title, success=False, error=str(friendly))
 
-        warning = (
-            f"Subtitle(s) unavailable after repeated errors, skipped: {', '.join(skipped_subtitle_langs)}"
-            if skipped_subtitle_langs
-            else None
-        )
+        translated, translation_failed = self._translate_missing(stem, remaining_subtitle_langs, url)
+
+        # Judged by what's on disk: post_hooks only fires for media
+        # files, and a language the video has no subtitles at all for
+        # is never written (see _SubtitleTrackFilter) rather than
+        # raising.
+        subtitle_files = self._existing_subtitle_files(stem)
+        downloaded = need_media or any(lang in subtitle_files for lang in need_langs)
+        failed = [lang for lang in failed_subtitle_langs if lang not in subtitle_files]
+        unavailable = [
+            lang
+            for lang in self.subtitle_langs
+            if lang not in subtitle_files and lang not in failed and lang not in translation_failed
+        ]
+        notes = []
+        if unavailable:
+            notes.append(f"No {language_names(unavailable)} subtitles for this video.")
+        if translated:
+            notes.append(f"The {language_names(translated, 'and')} subtitles are machine-translated.")
+        if failed:
+            notes.append(f"Downloading the {language_names(failed, 'and')} subtitles failed; try again later.")
+        if translation_failed:
+            notes.append(
+                f"Translating the {language_names(translation_failed, 'and')} subtitles failed; try again later."
+            )
+        warning = " ".join(notes) or None
+
+        if not downloaded:
+            if failed or translation_failed:
+                logger.error(
+                    "Subtitle download failed | url=%s | langs=%s", url, failed + translation_failed
+                )
+                return VideoResult(index=index, title=title, success=False, error=warning)
+            # Nothing new to download isn't an error: the video just has
+            # no subtitles in the language(s) still missing.
+            logger.info("No subtitles in the requested language(s) | url=%s | langs=%s", url, unavailable)
+            self._report_finished(index, video_total, title)
+            already_there = media_files + list(subtitle_files.values())
+            return VideoResult(
+                index=index,
+                title=title,
+                success=True,
+                skipped=True,
+                output_path=already_there[0] if already_there else None,
+                warning=warning,
+            )
 
         if self.subtitles_only:
-            # post_hooks only fires for downloaded media files, so a
-            # subtitles-only run (no media file at all) has to look up
-            # what actually landed on disk instead.
-            subtitle_files = existing_subtitle_outputs(self.destination, stem)
-            if not subtitle_files:
-                logger.warning("No subtitles found | url=%s | langs=%s", url, self.subtitle_langs)
-                return VideoResult(
-                    index=index,
-                    title=title,
-                    success=False,
-                    error="No subtitles were found for the requested language(s).",
-                )
-            output_path = subtitle_files[0]
+            output_path = next(iter(subtitle_files.values()))
             logger.info("Subtitle download succeeded | url=%s | file=%s", url, output_path.name)
             return VideoResult(index=index, title=title, success=True, output_path=output_path, warning=warning)
 
-        output_path = captured_paths[-1] if captured_paths else stem_path
+        if need_media:
+            output_path = captured_paths[-1] if captured_paths else stem_path
+        else:
+            output_path = media_files[0]  # already on disk; only subtitles were fetched
         logger.info("Download succeeded | url=%s | file=%s", url, output_path.name)
         return VideoResult(index=index, title=title, success=True, output_path=output_path, warning=warning)
+
+    def _translate_missing(self, stem: str, langs: List[str], url: str) -> Tuple[List[str], List[str]]:
+        """Translate each downloaded "<stem>.<lang>-source" track into "<stem>.<lang>".
+
+        Those are the tracks _SubtitleTrackFilter fetched for languages
+        the video has no track in. Each source file is deleted
+        afterwards, translated or not. Returns the languages
+        translated, and those whose translation failed.
+        """
+        translated: List[str] = []
+        failed: List[str] = []
+        for lang in langs:
+            source = existing_subtitle_file(self.destination, stem, lang + TRANSLATION_SOURCE_SUFFIX)
+            if source is None:
+                continue
+            try:
+                cancelled = self.cancel_event is not None and self.cancel_event.is_set()
+                if not cancelled and existing_subtitle_file(self.destination, stem, lang) is None:
+                    target = self.destination / f"{stem}.{lang}{source.suffix}"
+                    translate_subtitle_file(source, target, lang, cancel_event=self.cancel_event)
+                    translated.append(lang)
+            except (TranslationError, OSError) as exc:
+                logger.warning("Translating subtitles to %r failed (%s) | url=%s", lang, exc, url)
+                failed.append(lang)
+            finally:
+                try:
+                    source.unlink()
+                except OSError:
+                    pass
+        return translated, failed
+
+    def _existing_subtitle_files(self, stem: str) -> Dict[str, Path]:
+        """The requested languages' subtitle files already on disk for ``stem``, in request order."""
+        files: Dict[str, Path] = {}
+        for lang in self.subtitle_langs:
+            path = existing_subtitle_file(self.destination, stem, lang)
+            if path is not None:
+                files[lang] = path
+        return files
 
     def download_many(
         self,

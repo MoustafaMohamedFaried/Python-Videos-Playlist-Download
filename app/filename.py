@@ -172,22 +172,23 @@ def existing_outputs(destination: Path, stem: str) -> List[Path]:
     ]
 
 
-# Subtitle file extensions yt-dlp can produce (a language code precedes
-# this in the filename, e.g. "<stem>.en.srt") -- used by
-# existing_subtitle_outputs() the same way _MEDIA_EXTENSIONS is used by
-# existing_outputs(), for a subtitles-only download where there is no
-# media file to check for.
-_SUBTITLE_EXTENSIONS = {"srt", "vtt", "ass", "ssa", "sbv", "ttml"}
+# Subtitle file extensions yt-dlp can produce, most preferred first --
+# .srt unless the site's native format had to be kept (no FFmpeg to
+# convert it).
+_SUBTITLE_EXTENSIONS = ("srt", "vtt", "ass", "ssa", "sbv", "ttml")
 
 
-def existing_subtitle_outputs(destination: Path, stem: str) -> List[Path]:
-    """Find already-downloaded subtitle file(s) for ``stem`` in ``destination``."""
-    pattern = _glob.escape(stem) + ".*"
-    return [
-        path
-        for path in sorted(destination.glob(pattern))
-        if path.is_file() and path.suffix.lower().lstrip(".") in _SUBTITLE_EXTENSIONS
-    ]
+def existing_subtitle_file(destination: Path, stem: str, lang: str) -> Optional[Path]:
+    """Find the already-downloaded ``lang`` subtitle file for ``stem``, e.g. "<stem>.en.srt".
+
+    Checked per language, not "any subtitle for this stem", so having
+    the English file doesn't count as already having the Arabic one.
+    """
+    for ext in _SUBTITLE_EXTENSIONS:
+        path = destination / f"{stem}.{lang}.{ext}"
+        if path.is_file():
+            return path
+    return None
 
 
 def dedupe_path(path):

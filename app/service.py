@@ -48,7 +48,12 @@ from app.formats import (
     quality_is_available,
 )
 from app.sites import validate_media_url
-from app.subtitles import SubtitleOption, available_subtitle_options
+from app.subtitles import (
+    SubtitleOption,
+    all_subtitle_options,
+    available_subtitle_options,
+    parse_subtitle_langs,
+)
 
 Extractor = Callable[..., ExtractedTarget]
 FormatsFetcher = Callable[[str], List[Dict[str, Any]]]
@@ -81,10 +86,11 @@ class AnalyzeResult:
     video_urls: List[Optional[str]]  # resolved per-item download URLs
     thumbnail: Optional[str] = None  # first video's thumbnail URL, if yt-dlp reported one
     warnings: List[str] = field(default_factory=list)
-    # Subtitle languages available to pick from. Only populated for a
-    # single video -- like `formats`, a playlist's per-item subtitle
-    # tracks aren't known from flat extraction, so a caller falls back
-    # to letting the user type language codes directly.
+    # Subtitle languages to pick from: for a single video, the supported
+    # ones it actually has (empty if none); for a playlist, every
+    # supported one -- like `formats`, per-item subtitle tracks aren't
+    # known from flat extraction, and an item without a chosen language
+    # is noted rather than failed at download time.
     subtitle_menu: List[SubtitleOption] = field(default_factory=list)
 
 
@@ -214,7 +220,7 @@ def analyze(
         formats: List[Dict[str, Any]] = []
         quality_menu = _ladder_menu()
         video_urls = _resolve_playlist_urls(validated_url, target, extractor)
-        subtitle_menu: List[SubtitleOption] = []
+        subtitle_menu = all_subtitle_options()
     else:
         formats = target.formats or formats_fetcher(validated_url)
         quality_menu = build_quality_menu(formats)
@@ -253,8 +259,12 @@ def plan(request: DownloadRequest, analysis: AnalyzeResult) -> RunPlan:
     each item downloads, so a per-item request instead relies on
     app/formats.py's height<= selector fallback tiers to get as close
     as possible to what was asked for.
+
+    Raises :class:`app.validators.ValidationError` if a requested
+    subtitle language isn't one this app offers.
     """
     quality = QualityChoice(label=request.quality_label)
+    subtitle_langs = parse_subtitle_langs(request.subtitle_langs)
 
     # Whether forcing a remux to mp4 makes sense. Known up front for a
     # single video (real formats are available); for a playlist,
@@ -307,7 +317,7 @@ def plan(request: DownloadRequest, analysis: AnalyzeResult) -> RunPlan:
         concurrency=concurrency,
         concurrent_fragments=max(1, min(8, request.concurrent_fragments)),
         thumbnail=analysis.thumbnail,
-        subtitle_langs=request.subtitle_langs,
+        subtitle_langs=subtitle_langs,
         subtitles_only=request.subtitles_only,
     )
 

@@ -158,7 +158,7 @@ button:disabled { opacity: 0.6; cursor: default; }
   padding: 0;
 }
 
-#subtitle-langs-input { margin-top: 6px; }
+.field-hint { color: var(--text-muted); font-size: 0.85rem; margin: 4px 0 0; }
 .field .checkbox-row { margin-top: 8px; }
 
 .error {
@@ -261,6 +261,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .job-files a { color: var(--accent); text-decoration: none; font-size: 0.9rem; }
 .job-files a:hover { text-decoration: underline; }
 .job-files .failed { color: var(--danger); font-size: 0.9rem; }
+.job-files .noted { color: var(--text-muted); font-size: 0.9rem; }
 .file-warning { color: var(--text-muted); font-size: 0.85rem; }
 
 .state-completed { color: var(--success); background: transparent; border: 1px solid var(--success); }

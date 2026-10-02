@@ -10,7 +10,7 @@ from app.filename import (
     build_filename,
     dedupe_path,
     existing_outputs,
-    existing_subtitle_outputs,
+    existing_subtitle_file,
     sanitize_filename,
     validate_pattern,
 )
@@ -164,25 +164,35 @@ class TestExistingOutputs(unittest.TestCase):
             self.assertEqual([p.name for p in found], ["Video [Official].mp4"])
 
 
-class TestExistingSubtitleOutputs(unittest.TestCase):
-    def test_finds_language_tagged_subtitle_file(self):
+class TestExistingSubtitleFile(unittest.TestCase):
+    def test_finds_the_languages_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             destination = Path(tmp)
             (destination / "My Video.en.srt").touch()
-            found = existing_subtitle_outputs(destination, "My Video")
-            self.assertEqual([p.name for p in found], ["My Video.en.srt"])
+            found = existing_subtitle_file(destination, "My Video", "en")
+            self.assertEqual(found.name, "My Video.en.srt")
 
-    def test_ignores_media_files(self):
+    def test_another_languages_file_does_not_count(self):
+        # Having the English file must not make the Arabic one look
+        # already downloaded.
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+            (destination / "My Video.en.srt").touch()
+            self.assertIsNone(existing_subtitle_file(destination, "My Video", "ar"))
+
+    def test_finds_an_unconverted_native_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+            (destination / "My Video.ar.vtt").touch()
+            found = existing_subtitle_file(destination, "My Video", "ar")
+            self.assertEqual(found.name, "My Video.ar.vtt")
+
+    def test_ignores_media_files_and_longer_stems(self):
         with tempfile.TemporaryDirectory() as tmp:
             destination = Path(tmp)
             (destination / "My Video.mp4").touch()
-            found = existing_subtitle_outputs(destination, "My Video")
-            self.assertEqual(found, [])
-
-    def test_no_match_returns_empty(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            found = existing_subtitle_outputs(Path(tmp), "Nothing Here")
-            self.assertEqual(found, [])
+            (destination / "My Video 2.en.srt").touch()
+            self.assertIsNone(existing_subtitle_file(destination, "My Video", "en"))
 
 
 if __name__ == "__main__":

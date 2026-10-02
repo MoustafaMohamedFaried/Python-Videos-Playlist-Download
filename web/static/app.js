@@ -18,7 +18,7 @@
   const qualitySelect = document.getElementById("quality-select");
   const namingSelect = document.getElementById("naming-select");
   const subtitleOptionsEl = document.getElementById("subtitle-options");
-  const subtitleLangsInput = document.getElementById("subtitle-langs-input");
+  const subtitleHint = document.getElementById("subtitle-hint");
   const subtitlesOnlyCheckbox = document.getElementById("subtitles-only-checkbox");
   const destinationInput = document.getElementById("destination-input");
   const existingSelect = document.getElementById("existing-select");
@@ -156,25 +156,37 @@
       qualitySelect.appendChild(opt);
     }
 
-    renderSubtitleOptions(data.subtitles || []);
     subtitlesOnlyCheckbox.checked = false;
+    renderSubtitleOptions(data.subtitles || [], data.is_playlist);
     qualitySelect.disabled = false;
   }
 
   // ---- Subtitles ----
 
-  function renderSubtitleOptions(subs) {
+  function setSubtitleHint(text) {
+    subtitleHint.textContent = text;
+    subtitleHint.hidden = !text;
+  }
+
+  function renderSubtitleOptions(subs, isPlaylist) {
     subtitleOptionsEl.innerHTML = "";
     subtitleCheckboxes = [];
 
+    // A video without any subtitles has nothing to offer (or to
+    // translate from), so "Subtitles only" couldn't download anything.
+    subtitlesOnlyCheckbox.disabled = subs.length === 0;
     if (subs.length === 0) {
-      // No subtitle list known upfront (e.g. a playlist) -- fall back
-      // to letting the user type language codes directly.
-      subtitleLangsInput.hidden = false;
+      setSubtitleHint("This video has no subtitles.");
       return;
     }
 
-    subtitleLangsInput.hidden = true;
+    // A playlist's per-video subtitles aren't known until each video
+    // downloads, so every language is offered.
+    setSubtitleHint(
+      isPlaylist
+        ? "Each checked language is downloaded for every video with subtitles — machine-translated when a video has none in that language."
+        : ""
+    );
     for (const sub of subs) {
       const label = document.createElement("label");
       label.className = "checkbox-row";
@@ -189,13 +201,7 @@
   }
 
   function selectedSubtitleLangs() {
-    if (subtitleCheckboxes.length > 0) {
-      return subtitleCheckboxes.filter((cb) => cb.checked).map((cb) => cb.value);
-    }
-    return subtitleLangsInput.value
-      .split(",")
-      .map((code) => code.trim())
-      .filter(Boolean);
+    return subtitleCheckboxes.filter((cb) => cb.checked).map((cb) => cb.value);
   }
 
   // Subtitles-only downloads don't use a video/audio quality -- gray
@@ -349,6 +355,11 @@
       } else if (!r.success) {
         li.className = "failed";
         li.textContent = `${r.title}: ${r.error || "failed"}`;
+      } else if (r.warning) {
+        // Skipped with nothing to download, e.g. no subtitles in the
+        // chosen language(s) -- a note, not a failure.
+        li.className = "noted";
+        li.textContent = `${r.title} — ${r.warning}`;
       }
       if (li.textContent || li.childNodes.length) filesEl.appendChild(li);
     }

@@ -235,6 +235,17 @@ class TestJobCreation(WebTestCase):
         self.assertEqual(resp.status_code, 400)
 
     @patch("web.routes.analyze")
+    def test_subtitle_language_other_than_english_or_arabic_rejected(self, mock_analyze):
+        mock_analyze.return_value = _fake_analysis()
+        resp = self.post_json(
+            "/api/jobs",
+            {"url": "https://www.youtube.com/watch?v=abc", "subtitle_langs": ["en", "es"]},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("'es'", resp.get_json()["error"])
+        mock_analyze.assert_not_called()  # rejected before any analysis
+
+    @patch("web.routes.analyze")
     def test_subtitles_only_job_runs_and_produces_subtitle_file(self, mock_analyze):
         mock_analyze.return_value = _fake_analysis()
         resp = self.post_json(
