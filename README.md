@@ -115,7 +115,7 @@ There are **two programs** in each option:
 | **CLI** | Terminal menus and flags | `media-downloader-cli.exe` | `media-downloader-cli` | `main.py` |
 
 The ready-made programs are published on the
-**[Releases page](https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest)**,
+**[Releases page](https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest)**,
 not in the code itself. See
 [Why the executables aren't in the repository](#why-the-executables-arent-in-the-repository).
 
@@ -131,7 +131,7 @@ else.
 **1. Download**
 
 1. Open the
-   **[latest release](https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest)**.
+   **[latest release](https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest)**.
 2. Under **Assets**, click `media-downloader-ui.exe` (and
    `media-downloader-cli.exe` too, if you want the command-line
    version).
@@ -267,7 +267,7 @@ git --version
 
 ```powershell
 cd $HOME
-git clone https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download.git
+git clone https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download.git
 cd Python-Videos-Playlist-Download
 ```
 
@@ -360,12 +360,12 @@ In a terminal:
 
 ```bash
 mkdir -p ~/MediaDownloader && cd ~/MediaDownloader
-wget https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-ui
-wget https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-cli
+wget https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-ui
+wget https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-cli
 ```
 
 Or download both files from the
-**[latest release](https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest)**
+**[latest release](https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest)**
 page in your browser, then move them into `~/MediaDownloader`.
 
 **2. Make them executable (once)**
@@ -528,7 +528,7 @@ ffmpeg -version      # prints FFmpeg version info
 
 ```bash
 cd ~
-git clone https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download.git
+git clone https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download.git
 cd Python-Videos-Playlist-Download
 ```
 

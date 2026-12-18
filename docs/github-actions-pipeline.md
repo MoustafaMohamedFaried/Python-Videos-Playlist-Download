@@ -404,9 +404,9 @@ tells them to.
 GitHub provides links that always point to the newest release:
 
 ```
-https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest
-https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-ui.exe
-https://github.com/MoustafaMohamed-PK/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-ui
+https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest
+https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-ui.exe
+https://github.com/MoustafaMohamedFaried/Python-Videos-Playlist-Download/releases/latest/download/media-downloader-ui
 ```
 
 The README uses these, so it never needs updating for a new version.
